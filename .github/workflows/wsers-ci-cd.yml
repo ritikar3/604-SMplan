@@ -1,0 +1,93 @@
+name: WSERS CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate frontend and Lambda source
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check frontend files and JavaScript syntax
+        run: |
+          for page in index register verify dashboard contacts alerts checkin; do
+            test -s "$page.html"
+          done
+          test -s css/style.css
+          test -s js/config.js
+          find js -type f -name '*.js' -print0 | xargs -0 -r -n 1 node --check
+
+      - name: Check Lambda JavaScript syntax
+        shell: bash
+        run: |
+          if [[ -d backend ]]; then
+            backend_dir=backend
+          elif [[ -f WSERS-backend-source.zip ]]; then
+            unzip -q WSERS-backend-source.zip -d "$RUNNER_TEMP/wsers-backend"
+            backend_dir="$RUNNER_TEMP/wsers-backend/WSERS-backend-source/backend"
+          else
+            echo 'Backend source not found.' >&2
+            exit 1
+          fi
+
+          for function in CreateEmergencyAlert AddEmergencyContact UpdateEmergencyContact GetEmergencyContacts DeleteEmergencyContact GetEmergencyAlerts; do
+            node --check "$backend_dir/$function/index.mjs"
+          done
+
+  deploy:
+    name: Deploy frontend to GitHub Pages
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Prepare static website
+        run: |
+          mkdir -p _site
+          cp ./*.html _site/
+          cp -R css js _site/
+          touch _site/.nojekyll
+
+      - name: Upload website artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
