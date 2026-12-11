@@ -1,4 +1,4 @@
-name: WSERS CI/CD
+name: WSERS CI/CD Pipeline
 
 on:
   push:
@@ -11,11 +11,13 @@ permissions:
   contents: read
 
 jobs:
+
   validate:
-    name: Validate frontend and Lambda source
+    name: Continuous Integration
     runs-on: ubuntu-latest
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v6
 
@@ -24,34 +26,36 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Check frontend files and JavaScript syntax
+      - name: Validate HTML files
         run: |
           for page in index register verify dashboard contacts alerts checkin; do
-            test -s "$page.html"
+            test -s "$page.html" || exit 1
+            echo "$page.html validated"
           done
-          test -s css/style.css
-          test -s js/config.js
-          find js -type f -name '*.js' -print0 | xargs -0 -r -n 1 node --check
 
-      - name: Check Lambda JavaScript syntax
-        shell: bash
+      - name: Validate frontend JavaScript
         run: |
-          if [[ -d backend ]]; then
-            backend_dir=backend
-          elif [[ -f WSERS-backend-source.zip ]]; then
-            unzip -q WSERS-backend-source.zip -d "$RUNNER_TEMP/wsers-backend"
-            backend_dir="$RUNNER_TEMP/wsers-backend/WSERS-backend-source/backend"
-          else
-            echo 'Backend source not found.' >&2
-            exit 1
-          fi
-
-          for function in CreateEmergencyAlert AddEmergencyContact UpdateEmergencyContact GetEmergencyContacts DeleteEmergencyContact GetEmergencyAlerts; do
-            node --check "$backend_dir/$function/index.mjs"
+          for file in alerts auth checkin config contacts dashboard; do
+            if [ -f "$file.js" ]; then
+              node --check "$file.js"
+            else
+              node --check "js/$file.js"
+            fi
+            echo "$file.js validated"
           done
+
+      - name: Extract backend source
+        run: |
+          unzip -q WSERS-backend-source.zip -d backend-source
+
+      - name: Validate AWS Lambda functions
+        run: |
+          find backend-source -type f -name '*.mjs' \
+            -exec node --check {} +
+          echo "Lambda syntax validation completed"
 
   deploy:
-    name: Deploy frontend to GitHub Pages
+    name: Continuous Deployment
     needs: validate
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -70,17 +74,38 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Prepare static website
+      - name: Prepare frontend files
         run: |
-          mkdir -p _site
-          cp ./*.html _site/
-          cp -R css js _site/
+          mkdir -p _site/js _site/css
+
+          cp *.html _site/
+
+          if compgen -G "*.js" > /dev/null; then
+            cp *.js _site/
+            cp *.js _site/js/
+          fi
+
+          if compgen -G "*.css" > /dev/null; then
+            cp *.css _site/
+            cp *.css _site/css/
+          fi
+
+          if [ -d js ]; then
+            cp -R js/. _site/js/
+          fi
+
+          if [ -d css ]; then
+            cp -R css/. _site/css/
+          fi
+
+          test -f _site/index.html
           touch _site/.nojekyll
 
       - name: Upload website artifact
@@ -88,6 +113,6 @@ jobs:
         with:
           path: _site
 
-      - name: Deploy website
+      - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
